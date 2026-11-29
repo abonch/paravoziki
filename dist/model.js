@@ -5,11 +5,11 @@ export function monday(key){const d=new Date(key+'T12:00:00');return addDays(key
 export function minutes(time){const [h,m]=time.split(':').map(Number);return h*60+m;}
 export function endTime(start,length){const n=minutes(start)+length;return `${String(Math.floor(n/60)).padStart(2,'0')}:${String(n%60).padStart(2,'0')}`;}
 export function overlap(a,b){return Math.max(0,Math.min(minutes(a.start)+a.duration,minutes(b.start)+b.duration)-Math.max(minutes(a.start),minutes(b.start)));}
-export function unavailableOn(event,date){if(date<event.from||(event.until&&date>event.until))return false;return event.repeat==='weekly'?event.weekday===((new Date(date+'T12:00:00').getDay()+6)%7):event.from===date;}
+export function unavailableOn(event,date){if(event.excludedDates?.includes(date))return false;if(date<event.from||(event.until&&date>event.until))return false;return event.repeat==='weekly'?event.weekday===((new Date(date+'T12:00:00').getDay()+6)%7):event.from===date;}
 export function slotsOn(state,date){return state.slots.filter(x=>x.date===date);}
 export function conflicts(state){const result=[];for(const slot of state.slots){for(const e of state.unavailable.filter(e=>unavailableOn(e,slot.date)))if(overlap(slot,e))result.push({slot:slot.id,text:`${slot.date}: вагончик пересекается с «${e.title}»`});for(const other of state.slots)if(slot.id<other.id&&slot.date===other.date&&overlap(slot,other))result.push({slot:slot.id,text:`${slot.date}: пересечение двух вагончиков`});}return result;}
 export function load(state,category,date){const tasks=state.tasks.filter(t=>t.category===category&&t.date===date);const budget=slotsOn(state,date).filter(s=>s.category===category).reduce((n,s)=>n+s.duration,0);const actual=state.sessions.filter(s=>s.date===date&&s.category===category).reduce((n,s)=>n+s.minutes,0);const remaining=tasks.filter(t=>!t.done).reduce((n,t)=>n+Math.max(0,t.estimate-t.actual),0);return {budget,actual,remaining,planned:tasks.reduce((n,t)=>n+t.estimate,0),overflow:Math.max(0,actual+remaining-budget)};}
-export function moveTask(state,id,date){const task=findTask(state,id);if(!task||!date||date===task.date)return;const from=task.date;if(!from){state.backlog=(state.backlog||[]).filter(t=>t.id!==id);state.tasks.push(task);}state.moves.push({id:uid(),task:id,title:task.title,from:from||null,to:date,source:from?'schedule':'backlog',minutes:Math.max(0,task.estimate-task.actual),at:Date.now()});task.date=date;task.originalDate ||= date;delete task.slotId;}
+export function moveTask(state,id,date){const task=findTask(state,id);if(!task||!date||date===task.date)return;const from=task.date;if(!from){state.backlog=(state.backlog||[]).filter(t=>t.id!==id);state.tasks.push(task);}state.moves.push({id:uid(),task:id,title:task.title,from:from||null,to:date,source:from?'schedule':'backlog',minutes:Math.max(0,task.estimate-task.actual),at:Date.now()});task.date=date;task.originalDate ||= from||date;delete task.slotId;}
 
 export function snapshotDay(state,date){if(state.baselines[date])return;state.baselines[date]={at:Date.now(),tasks:state.tasks.filter(t=>t.date===date).map(t=>({id:t.id,title:t.title,category:t.category,estimate:t.estimate})),calendar:structuredClone(categorizedMeetings(state,[date])),slots:structuredClone(slotsOn(state,date))};}
 export function seed(){const today=dateKey(),week=monday(today);const categories=[{id:'gramota',name:'Грамота',color:'#8b81c9',tag:'грамота'},{id:'alliance',name:'Альянс',color:'#cf885f',tag:'альянс'},{id:'admin',name:'Life Admin',color:'#7c9a7d',tag:'быт'},{id:'lp',name:'LP',color:'#638fa4',tag:'lp'}];const template=[{weekday:0,category:'gramota',start:'09:00',duration:240},{weekday:0,category:'admin',start:'14:00',duration:120},{weekday:1,category:'lp',start:'09:00',duration:180},{weekday:1,category:'alliance',start:'13:00',duration:180}];return {version:1,categories,template,slots:template.map(x=>({...x,id:uid(),date:addDays(week,x.weekday)})),tasks:[],backlog:[],unavailable:[],moves:[],baselines:{},reviews:{},sessions:[],timer:null,timezone:Intl.DateTimeFormat().resolvedOptions().timeZone};}
@@ -54,9 +54,9 @@ export function timelineLanes(entries){const ends=[];return [...entries].sort((a
 
 export function changeSlotTiming(state,id,date,start,duration,now=new Date()){
  const slot=state.slots.find(s=>s.id===id);if(!slot)throw Error('Вагончик больше не существует.');
- if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(start)||!Number.isFinite(duration)||duration<15||duration%15||minutes(start)<480||minutes(start)+duration>1380)throw Error('Вагончик должен помещаться между 08:00 и 23:00; шаг — 15 минут.');
+ if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(start)||!Number.isFinite(duration)||duration<1||!Number.isInteger(duration)||minutes(start)<480||minutes(start)+duration>1380)throw Error('Вагончик должен помещаться между 08:00 и 23:00; шаг — 15 минут.');
  const ongoingResize=slot.date===date&&slot.start===start&&canPlaceInSlot(slot,now)&&minutes(start)+duration>pastMinutes(date,now);
- if(!canSchedule(date,start,now)&&!ongoingResize)throw Error('В прошедшее время нельзя переместить или растянуть вагончик.');
+ if(!canSchedule(date,start,now)&&!ongoingResize&&!slotCompleted(state,slot))throw Error('В прошедшее время нельзя переместить или растянуть вагончик.');
  const candidate={...slot,date,start,duration};if(state.slots.some(s=>s.id!==id&&s.date===date&&overlap(s,candidate))||state.unavailable.some(e=>unavailableOn(e,date)&&overlap(e,candidate)))throw Error('Это время занято другим вагончиком или событием календаря.');
  const tasks=tasksInSlot(state,slot);for(const t of tasks){if(t.date!==date)moveTask(state,t.id,date);t.slotId=id;}
  Object.assign(slot,{date,start,duration});return slot;
@@ -74,4 +74,48 @@ export function planningTotals(state,dates,category){
  let budget=0;for(const date of dates){const intervals=[...slotsOn(state,date).filter(s=>!category||s.category===category),...meetings.filter(e=>unavailableOn(e,date))].map(e=>[minutes(e.start),minutes(e.start)+e.duration]).sort((a,b)=>a[0]-b[0]);let end=-1;for(const [a,b] of intervals){budget+=Math.max(0,b-Math.max(a,end));end=Math.max(end,b);}}
  const calendarMinutes=dates.reduce((n,d)=>n+meetings.filter(e=>unavailableOn(e,d)).reduce((a,e)=>a+e.duration,0),0);
  return {budget,planned:tasks.reduce((n,t)=>n+t.estimate,0)+calendarMinutes,calendarMinutes,meetingCount:meetings.length,taskCount:tasks.length};
+}
+
+export function slotCompleted(state,slot){const tasks=tasksInSlot(state,slot);return tasks.length>0&&tasks.every(t=>t.done);}
+const validBoardDate=date=>typeof date==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(date)&&!Number.isNaN(Date.parse(date+'T12:00:00'));
+function boardError(code,message){const error=new Error(message);error.code=code;return error;}
+// Build an atomic proposal. Fixed events are obstacles; only future unfinished
+// task wagons can be pushed. Existing session records and baselines are untouched.
+export function planBoardChange(state,change,now=new Date()){
+ const {date,start,duration}=change;
+ if(!validBoardDate(date)||!/^([01]\d|2[0-3]):[0-5]\d$/.test(start)||!Number.isInteger(duration)||duration<1||minutes(start)<480||minutes(start)+duration>1380)throw boardError('range','Интервал должен помещаться между 08:00 и 23:00. Длительность — целое число минут.');
+ const next=structuredClone(state),assignments=new Map(state.slots.map(s=>[s.id,tasksInSlot(state,s).map(t=>t.id)]));for(const [slotId,ids] of assignments)for(const id of ids){const task=next.tasks.find(t=>t.id===id);if(task)task.slotId=slotId;}let primary;
+ const setSlot=(slot,values)=>{const ids=assignments.get(slot.id)||[];for(const id of ids){const task=next.tasks.find(t=>t.id===id);if(values.date!==task.date)moveTask(next,id,values.date);task.slotId=slot.id;task.category=values.category||slot.category;}Object.assign(slot,values);};
+ if(change.kind==='event'){
+  const ev=next.unavailable.find(e=>e.id===change.id);if(!ev||!unavailableOn(ev,change.originalDate))throw boardError('missing','Событие больше не существует в этом дне.');
+  if(!canSchedule(date,start,now))throw boardError('past','Занятое время нельзя переносить в прошлое.');
+  if(ev.source==='google'){
+   (next.calendarOverrides ||= {})[ev.id]={...(next.calendarOverrides?.[ev.id]||{}),date,start,duration};
+   Object.assign(ev,{from:date,until:date,repeat:'once',weekday:(new Date(date+'T12:00:00').getDay()+6)%7,start,duration});primary=ev;
+  }else if(ev.repeat==='weekly'){
+   ev.excludedDates=[...new Set([...(ev.excludedDates||[]),change.originalDate])];
+   primary={...ev,id:uid(),repeat:'once',from:date,until:date,weekday:(new Date(date+'T12:00:00').getDay()+6)%7,start,duration};delete primary.excludedDates;next.unavailable.push(primary);
+  }else{Object.assign(ev,{from:date,until:date,start,duration,weekday:(new Date(date+'T12:00:00').getDay()+6)%7});primary=ev;}
+ }else{
+  let slot=next.slots.find(s=>s.id===change.id),old=state.slots.find(s=>s.id===change.id);
+  if(!slot&&!change.create)throw boardError('missing','Вагончик больше не существует.');
+  const category=change.category||slot?.category;if(!next.categories.some(c=>c.id===category))throw boardError('category','Выберите вагончик.');
+  if(next.timer&&(assignments.get(change.id)||[]).includes(next.timer.task))throw boardError('timer','Сначала завершите фокус-сессию в этом вагончике.');
+  const unchanged=old&&old.date===date&&old.start===start&&old.duration===duration&&old.category===category;
+  const ongoing=old&&old.date===date&&old.start===start&&old.category===category&&canPlaceInSlot(old,now)&&minutes(start)+duration>pastMinutes(date,now);
+  if(!canSchedule(date,start,now)&&!ongoing&&!unchanged&&!(old&&slotCompleted(state,old)))throw boardError('past','В прошлое можно перенести только вагончик, в котором все дела выполнены.');
+  if(!slot){slot={id:change.id||uid(),category,date,start,duration};next.slots.push(slot);}else setSlot(slot,{category,date,start,duration});primary=slot;
+ }
+ const fixed=next.unavailable.filter(e=>e.id!==primary.id&&unavailableOn(e,date));
+ const hit=fixed.find(e=>overlap(e,primary));if(hit)throw boardError('fixed',`Это время занято: «${hit.title}». Выберите свободное время или другой день.`);
+ const occupied=[primary],shifted=[];let rippleEnd=-1;
+ for(const slot of next.slots.filter(s=>s.id!==primary.id&&s.date===date).sort((a,b)=>minutes(a.start)-minutes(b.start)||a.id.localeCompare(b.id))){
+  if(!occupied.some(s=>overlap(slot,s))&&minutes(slot.start)>=rippleEnd){occupied.push(slot);continue;}
+  const original=state.slots.find(s=>s.id===slot.id);
+  if(!canSchedule(original.date,original.start,now)||slotCompleted(state,original)||next.timer&&(assignments.get(slot.id)||[]).includes(next.timer.task))throw boardError('locked','Сдвиг затрагивает начавшийся или выполненный вагончик. Выберите свободное время.');
+  let at=Math.max(minutes(slot.start),rippleEnd),guard=0;while(guard++<next.slots.length+fixed.length+3){const test={start:endTime('00:00',at),duration:slot.duration},hits=[...occupied,...fixed].filter(s=>overlap(s,test));if(!hits.length)break;at=Math.max(...hits.map(s=>minutes(s.start)+s.duration));}
+  if(at+slot.duration>1380)throw boardError('day-full','Соседние вагончики не помещаются до 23:00. Сократите длительность или выберите другой день.');
+  const from=slot.start;setSlot(slot,{date,start:endTime('00:00',at),duration:slot.duration,category:slot.category});shifted.push({id:slot.id,from,to:slot.start,category:slot.category});rippleEnd=at+slot.duration;occupied.push(slot);
+ }
+ return {state:next,shifted,id:primary.id};
 }
