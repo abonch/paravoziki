@@ -36,7 +36,7 @@ export function inboxTasks(state){
 
 export function findTask(state,id){return state.tasks.find(t=>t.id===id)||(state.backlog||[]).find(t=>t.id===id);}
 export function tasksInSlot(state,slot){const matching=state.slots.filter(s=>s.date===slot.date&&s.category===slot.category).sort((a,b)=>a.start.localeCompare(b.start));return state.tasks.filter(t=>!t.unscheduled&&t.date===slot.date&&t.category===slot.category&&(matching.find(s=>s.id===t.slotId)||matching[0])?.id===slot.id);}
-export function placeTask(state,id,slotId){const slot=state.slots.find(s=>s.id===slotId),task=findTask(state,id);if(!slot||!task)throw Error('Задача или интервал больше не существуют.');if(!state.categories.some(c=>c.id===slot.category))throw Error('Вагончик больше не существует.');const from=task.date,fromCategory=task.category;if((state.backlog||[]).some(t=>t.id===id)){state.backlog=state.backlog.filter(t=>t.id!==id);state.tasks.push(task);}if(from!==slot.date||fromCategory!==slot.category)state.moves.push({id:uid(),task:id,title:task.title,from:from||null,to:slot.date,source:from?'schedule':'backlog',fromCategory,toCategory:slot.category,minutes:Math.max(0,task.estimate-task.actual),at:Date.now()});task.date=slot.date;task.originalDate ||= slot.date;task.category=slot.category;task.slotId=slot.id;delete task.unscheduled;return task;}
+export function placeTask(state,id,slotId){const slot=state.slots.find(s=>s.id===slotId),task=findTask(state,id);if(!slot||!task)throw Error('Задача или интервал больше не существуют.');if(!state.categories.some(c=>c.id===slot.category))throw Error('Вагончик больше не существует.');const from=task.date,fromCategory=task.category;if((state.backlog||[]).some(t=>t.id===id)){state.backlog=state.backlog.filter(t=>t.id!==id);state.tasks.push(task);}if(from!==slot.date||fromCategory!==slot.category)state.moves.push({id:uid(),task:id,title:task.title,from:from||null,to:slot.date,source:from?'schedule':'backlog',fromCategory,toCategory:slot.category,minutes:Math.max(0,task.estimate-task.actual),at:Date.now()});task.date=slot.date;task.originalDate ||= slot.date;task.category=slot.category;task.slotId=slot.id;delete task.unscheduled;delete task.transferOn;return task;}
 export function stashTask(state,id){const task=state.tasks.find(t=>t.id===id);if(!task)return;state.moves.push({id:uid(),task:id,title:task.title,from:task.date,to:null,target:'backlog',fromCategory:task.category,toCategory:task.category,minutes:Math.max(0,task.estimate-task.actual),at:Date.now()});state.tasks=state.tasks.filter(t=>t.id!==id);task.date=null;delete task.slotId;(state.backlog ||= []).push(task);return task;}
 export function deleteTask(state,id){for(const source of ['tasks','backlog']){const list=state[source]||[],index=list.findIndex(t=>t.id===id);if(index>=0)return {source,index,task:list.splice(index,1)[0]};}return null;}
 export function restoreTask(state,record){if(!record||findTask(state,record.task.id))return false;const list=state[record.source] ||= [];list.splice(Math.min(record.index,list.length),0,record.task);return true;}
@@ -124,7 +124,7 @@ export function planBoardChange(state,change,now=new Date()){
 export function wagonEnded(slot,now=new Date()){return !!slot.closedAt||minutes(slot.start)+slot.duration<=pastMinutes(slot.date,now);}
 export function dayProjection(state,date,now=new Date()){
  const slots=slotsOn(state,date).sort((a,b)=>a.start.localeCompare(b.start)),assigned=new Set(),plan=slots.map(slot=>{const tasks=tasksInSlot(state,slot);tasks.forEach(t=>assigned.add(t.id));return {slot,tasks:wagonEnded(slot,now)?[]:tasks.filter(t=>!t.done)};});
- const transfer=state.tasks.filter(t=>!t.done&&t.date<=date&&(!assigned.has(t.id)||plan.some(p=>wagonEnded(p.slot,now)&&tasksInSlot(state,p.slot).some(x=>x.id===t.id))));
+ const transfer=[...state.tasks,...(state.backlog||[])].filter(t=>!t.done&&(t.transferOn===date||t.date&&t.date<=date&&(!assigned.has(t.id)||plan.some(p=>wagonEnded(p.slot,now)&&tasksInSlot(state,p.slot).some(x=>x.id===t.id)))));
  const arrived=[...state.tasks,...(state.backlog||[])].filter(t=>t.done&&(t.completedOn||t.date)===date);
  return {plan,transfer,arrived};
 }
@@ -148,4 +148,12 @@ export function checkpointBlockTimer(state,now=Date.now()){
  const timer=state.blockTimer;if(!timer)return;const remaining=blockTimerSeconds(state,now),elapsed=Math.max(0,timer.remaining-remaining),slot=state.slots.find(s=>s.id===timer.slotId),tasks=slot?tasksInSlot(state,slot).filter(t=>!t.done):[];
  if(elapsed>0&&tasks.length){const share=elapsed/60/tasks.length;for(const t of tasks){t.actual+=share;state.sessions.push({id:uid(),task:t.id,category:t.category,date:timer.date,minutes:share,at:now,source:'wagon',slotId:timer.slotId});}}
  timer.remaining=remaining;timer.checkpoint=now;return timer;
+}
+
+export function moveTaskToZone(state,id,zone,now=new Date()){
+ const task=findTask(state,id);if(!task)throw Error('Дело больше не существует.');
+ if(zone==='done'){setTaskDone(state,id,true,now);return task;}
+ if(zone==='station'){setTaskDone(state,id,false,now);if(task.date)stashTask(state,id);delete task.transferOn;delete task.unscheduled;delete task.transferOn;return task;}
+ if(zone==='transfer'){setTaskDone(state,id,false,now);task.transferOn=dateKey(now);task.unscheduled=true;return task;}
+ throw Error('Неизвестное место для дела.');
 }
