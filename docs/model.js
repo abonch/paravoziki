@@ -44,7 +44,7 @@ export function suggestStart(state,date,duration){const occupied=[...state.slots
 
 export function pastMinutes(date,now=new Date()){const today=dateKey(now);return date<today?1440:date>today?0:now.getHours()*60+now.getMinutes()+now.getSeconds()/60;}
 export function canSchedule(date,start,now=new Date()){return date>=dateKey(now)&&minutes(start)>=pastMinutes(date,now);}
-export function canPlaceInSlot(slot,now=new Date()){return slot.date>=dateKey(now)&&minutes(slot.start)+slot.duration>pastMinutes(slot.date,now);}
+export function canPlaceInSlot(slot,now=new Date()){return !slot.closedAt&&slot.date>=dateKey(now)&&minutes(slot.start)+slot.duration>pastMinutes(slot.date,now);}
 
 // Planned occupancy belongs to an individual interval, including completed tasks.
 // A partial final quarter-hour retains its exact capacity and fill ratio.
@@ -100,7 +100,7 @@ export function planBoardChange(state,change,now=new Date()){
   let slot=next.slots.find(s=>s.id===change.id),old=state.slots.find(s=>s.id===change.id);
   if(!slot&&!change.create)throw boardError('missing','Вагончик больше не существует.');
   const category=change.category||slot?.category;if(!next.categories.some(c=>c.id===category))throw boardError('category','Выберите вагончик.');
-  if(next.timer&&(assignments.get(change.id)||[]).includes(next.timer.task))throw boardError('timer','Сначала завершите фокус-сессию в этом вагончике.');
+  if(next.blockTimer?.running&&next.blockTimer.slotId===change.id||next.timer&&(assignments.get(change.id)||[]).includes(next.timer.task))throw boardError('timer','Сначала завершите фокус-сессию в этом вагончике.');
   const unchanged=old&&old.date===date&&old.start===start&&old.duration===duration&&old.category===category;
   const ongoing=old&&old.date===date&&old.start===start&&old.category===category&&canPlaceInSlot(old,now)&&minutes(start)+duration>pastMinutes(date,now);
   if(!canSchedule(date,start,now)&&!ongoing&&!unchanged&&!(old&&slotCompleted(state,old)))throw boardError('past','В прошлое можно перенести только вагончик, в котором все дела выполнены.');
@@ -112,10 +112,40 @@ export function planBoardChange(state,change,now=new Date()){
  for(const slot of next.slots.filter(s=>s.id!==primary.id&&s.date===date).sort((a,b)=>minutes(a.start)-minutes(b.start)||a.id.localeCompare(b.id))){
   if(!occupied.some(s=>overlap(slot,s))&&minutes(slot.start)>=rippleEnd){occupied.push(slot);continue;}
   const original=state.slots.find(s=>s.id===slot.id);
-  if(!canSchedule(original.date,original.start,now)||slotCompleted(state,original)||next.timer&&(assignments.get(slot.id)||[]).includes(next.timer.task))throw boardError('locked','Сдвиг затрагивает начавшийся или выполненный вагончик. Выберите свободное время.');
+  if(!canSchedule(original.date,original.start,now)||slotCompleted(state,original)||next.blockTimer?.running&&next.blockTimer.slotId===slot.id||next.timer&&(assignments.get(slot.id)||[]).includes(next.timer.task))throw boardError('locked','Сдвиг затрагивает начавшийся или выполненный вагончик. Выберите свободное время.');
   let at=Math.max(minutes(slot.start),rippleEnd),guard=0;while(guard++<next.slots.length+fixed.length+3){const test={start:endTime('00:00',at),duration:slot.duration},hits=[...occupied,...fixed].filter(s=>overlap(s,test));if(!hits.length)break;at=Math.max(...hits.map(s=>minutes(s.start)+s.duration));}
   if(at+slot.duration>1380)throw boardError('day-full','Соседние вагончики не помещаются до 23:00. Сократите длительность или выберите другой день.');
   const from=slot.start;setSlot(slot,{date,start:endTime('00:00',at),duration:slot.duration,category:slot.category});shifted.push({id:slot.id,from,to:slot.start,category:slot.category});rippleEnd=at+slot.duration;occupied.push(slot);
  }
  return {state:next,shifted,id:primary.id};
+}
+
+// Daily views are projections: leaving a wagon never erases the original plan.
+export function wagonEnded(slot,now=new Date()){return !!slot.closedAt||minutes(slot.start)+slot.duration<=pastMinutes(slot.date,now);}
+export function dayProjection(state,date,now=new Date()){
+ const slots=slotsOn(state,date).sort((a,b)=>a.start.localeCompare(b.start)),assigned=new Set(),plan=slots.map(slot=>{const tasks=tasksInSlot(state,slot);tasks.forEach(t=>assigned.add(t.id));return {slot,tasks:wagonEnded(slot,now)?[]:tasks.filter(t=>!t.done)};});
+ const transfer=state.tasks.filter(t=>!t.done&&t.date<=date&&(!assigned.has(t.id)||plan.some(p=>wagonEnded(p.slot,now)&&tasksInSlot(state,p.slot).some(x=>x.id===t.id))));
+ const arrived=[...state.tasks,...(state.backlog||[])].filter(t=>t.done&&(t.completedOn||t.date)===date);
+ return {plan,transfer,arrived};
+}
+export function setTaskDone(state,id,done,now=new Date()){
+ const task=findTask(state,id);if(!task)return;task.done=done;if(done){task.completedOn=dateKey(now);task.completedAt=now.getTime();}else{delete task.completedOn;delete task.completedAt;}return task;
+}
+export function removeWagon(state,id){const slot=state.slots.find(s=>s.id===id);if(!slot)return [];
+ const tasks=tasksInSlot(state,slot);for(const t of tasks){if(!t.done)stashTask(state,t.id);else t.unscheduled=true;}
+ state.slots=state.slots.filter(s=>s.id!==id);return tasks.filter(t=>!t.done);
+}
+export function taskWagonProposal(state,id,date,start,category,now=new Date()){
+ const task=findTask(state,id);if(!task||task.done)throw Error('Выберите незавершённое дело.');category ||= task.category;
+ if(!state.categories.some(c=>c.id===category))throw Error('Выберите категорию вагончика для дела.');
+ const duration=Math.max(120,Math.ceil(task.estimate/15)*15);if(duration>900)throw Error('Дело не помещается между 08:00 и 23:00. Сократите оценку или разделите дело.');
+ if(!start){for(let at=Math.max(480,Math.ceil(pastMinutes(date,now)/15)*15);at+duration<=1380;at+=15){const candidate={start:endTime('00:00',at),duration};if(![...slotsOn(state,date),...state.unavailable.filter(e=>unavailableOn(e,date))].some(s=>overlap(s,candidate))){start=candidate.start;break;}}}
+ if(!start)throw Error('В этот день нет места для нового вагончика. Выберите другой день.');
+ const proposal=planBoardChange(state,{kind:'slot',id:uid(),create:true,category,date,start,duration},now);placeTask(proposal.state,id,proposal.id);return proposal;
+}
+export function blockTimerSeconds(state,now=Date.now()){const t=state.blockTimer;if(!t)return 0;const slot=state.slots.find(s=>s.id===t.slotId),deadline=slot?new Date(slot.date+'T'+endTime(slot.start,slot.duration)+':00').getTime():now;const elapsed=t.running?Math.max(0,Math.min(now,deadline)-t.checkpoint)/1000:0;return Math.max(0,t.remaining-elapsed);}
+export function checkpointBlockTimer(state,now=Date.now()){
+ const timer=state.blockTimer;if(!timer)return;const remaining=blockTimerSeconds(state,now),elapsed=Math.max(0,timer.remaining-remaining),slot=state.slots.find(s=>s.id===timer.slotId),tasks=slot?tasksInSlot(state,slot).filter(t=>!t.done):[];
+ if(elapsed>0&&tasks.length){const share=elapsed/60/tasks.length;for(const t of tasks){t.actual+=share;state.sessions.push({id:uid(),task:t.id,category:t.category,date:timer.date,minutes:share,at:now,source:'wagon',slotId:timer.slotId});}}
+ timer.remaining=remaining;timer.checkpoint=now;return timer;
 }
