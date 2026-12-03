@@ -139,7 +139,7 @@ export function taskWagonProposal(state,id,date,start,category,now=new Date()){
  const task=findTask(state,id);if(!task||task.done)throw Error('Выберите незавершённое дело.');category ||= task.category;
  if(!state.categories.some(c=>c.id===category))throw Error('Выберите категорию вагончика для дела.');
  const duration=Math.max(120,Math.ceil(task.estimate/15)*15);if(duration>900)throw Error('Дело не помещается между 08:00 и 23:00. Сократите оценку или разделите дело.');
- if(!start){for(let at=Math.max(480,Math.ceil(pastMinutes(date,now)/15)*15);at+duration<=1380;at+=15){const candidate={start:endTime('00:00',at),duration};if(![...slotsOn(state,date),...state.unavailable.filter(e=>unavailableOn(e,date))].some(s=>overlap(s,candidate))){start=candidate.start;break;}}}
+ if(!start)start=findBoardStart(state,date,duration,category,now);
  if(!start)throw Error('В этот день нет места для нового вагончика. Выберите другой день.');
  const proposal=planBoardChange(state,{kind:'slot',id:uid(),create:true,category,date,start,duration},now);placeTask(proposal.state,id,proposal.id);return proposal;
 }
@@ -157,3 +157,21 @@ export function moveTaskToZone(state,id,zone,now=new Date()){
  if(zone==='transfer'){setTaskDone(state,id,false,now);task.transferOn=dateKey(now);task.unscheduled=true;return task;}
  throw Error('Неизвестное место для дела.');
 }
+
+// Creation and dragging share the same bounds, clock and neighbour-push rules.
+export function findBoardStart(state,date,duration,category=state.categories[0]?.id,now=new Date()){
+ if(!Number.isInteger(duration)||duration<1||duration>900||date<dateKey(now)||!state.categories.some(c=>c.id===category))return null;
+ const from=Math.max(480,Math.ceil(pastMinutes(date,now))),occupied=[...slotsOn(state,date),...state.unavailable.filter(e=>unavailableOn(e,date))];
+ const candidates=new Set([from,...occupied.map(e=>minutes(e.start)+e.duration)]);for(let at=Math.ceil(from/15)*15;at+duration<=1380;at+=15)candidates.add(at);const starts=[...candidates].filter(at=>at>=from&&at+duration<=1380).sort((a,b)=>a-b).map(at=>endTime('00:00',at));for(const start of starts)if(!occupied.some(e=>overlap(e,{start,duration})))return start;
+ const id=uid();for(const start of starts){try{planBoardChange(state,{kind:'slot',id,create:true,date,start,duration,category},now);return start;}catch{}}
+ return null;
+}
+
+export function dayZoomLayout(state,date){
+ const entries=[...slotsOn(state,date).map(s=>({...s,kind:'slot'})),...state.unavailable.filter(e=>unavailableOn(e,date)).map(e=>({...e,kind:'event'}))].filter(e=>minutes(e.start)<1380&&minutes(e.start)+e.duration>480).sort((a,b)=>minutes(a.start)-minutes(b.start));
+ const begin=entries.length?Math.max(480,Math.floor(Math.min(...entries.map(e=>minutes(e.start)))/60)*60):480,end=entries.length?Math.min(1380,Math.ceil(Math.max(...entries.map(e=>minutes(e.start)+e.duration))/60)*60):1380;
+ const result=[];let cluster=[],edge=-1;
+ function flush(){if(!cluster.length)return;const lanes=timelineLanes(cluster),columns=Math.max(...lanes.map(e=>e.lane))+1;result.push(...lanes.map(e=>({...e,column:e.lane,columns,top:Math.max(begin,minutes(e.start))-begin,length:Math.min(end,minutes(e.start)+e.duration)-Math.max(begin,minutes(e.start))})));cluster=[];}
+ for(const e of entries){if(minutes(e.start)>=edge)flush();cluster.push(e);edge=Math.max(cluster.length===1?-1:edge,minutes(e.start)+e.duration);}flush();return {begin,end:Math.max(begin+60,end),entries:result};
+}
+export function verticalDropStart(clientY,top,height,begin,end){return endTime('00:00',begin+Math.floor((clientY-top)/height*(end-begin)/15)*15);}
