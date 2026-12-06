@@ -1,5 +1,5 @@
 import {sanitizeCalendarOverrides,applyCalendarOverrides} from './calendar-overrides.js';
-import {telegramAccount,telegramWebhook} from './telegram.js';
+import {telegramAccount,telegramWebhook,refreshTelegramCategoryNames} from './telegram.js';
 import {calendarAccount} from './calendar.js';
 import bcrypt from 'bcryptjs';
 const SESSION_AGE=7*86400,MAX_BYTES=1048576;
@@ -46,6 +46,7 @@ async function coreAPI(request,env){const db=env.DB,path=new URL(request.url).pa
   if(data.revision===0){row=await db.prepare('INSERT INTO user_plans (state_json,updated_at,user_id,revision) VALUES (?,?,?,1) ON CONFLICT(user_id) DO NOTHING RETURNING revision').bind(...args.slice(0,3)).first();}
   else row=await db.prepare('UPDATE user_plans SET state_json=?,updated_at=?,revision=revision+1 WHERE user_id=? AND revision=? RETURNING revision').bind(...args).first();
   if(!row)return json({error:'План изменён на другом устройстве. Обновите страницу перед продолжением.'},409);
+  if(JSON.stringify(existing?JSON.parse(existing.state_json).categories:[])!==JSON.stringify(data.state.categories)){try{await refreshTelegramCategoryNames(env,user.id);}catch{/* Telegram may be offline; the saved plan remains authoritative. */}}
   return json({revision:row.revision});
  }
  return json({error:'Не найдено.'},404);

@@ -1,5 +1,5 @@
 import {emptyPlan,load,dateKey,addDays,inboxTasks,scheduleNewTask,backlogTasks} from '../dist/model.js';
-const te=new TextEncoder();const stageCodes={title:'t',category:'c',duration:'m',date:'d',calendar:'k',confirm:'f'},actionCodes={category:'c',duration:'m',customtime:'u',date:'d',month:'k',save:'s',edit:'e',cancel:'x',back:'b',noop:'n',backlog:'l'};
+const te=new TextEncoder();const stageCodes={title:'t',category:'c',duration:'m',date:'d',calendar:'k',confirm:'f'},actionCodes={category:'c',duration:'m',customtime:'u',date:'d',month:'k',save:'s',edit:'e',cancel:'x',back:'b',noop:'n',backlog:'l',refresh:'r'};
 const hex=arr=>Array.from(arr,b=>b.toString(16).padStart(2,'0')).join('');
 const unhex=str=>new Uint8Array(str.match(/../g).map(v=>parseInt(v,16)));
 const random=(n=24)=>hex(crypto.getRandomValues(new Uint8Array(n)));
@@ -39,7 +39,7 @@ function buttons(draft,rows){return {inline_keyboard:rows.map(row=>row.map(([tex
 function chunks(arr,n=2){return Array.from({length:Math.ceil(arr.length/n)},(_,i)=>arr.slice(i*n,i*n+n));}
 function prompt(plan,draft){const back=[['← Назад','back'],['Отмена','cancel']];let text='',rows=[];
  if(draft.stage==='title'){text='Что нужно сделать? Напишите название задачи.';rows=[[['Отмена','cancel']]];}
- if(draft.stage==='category'){text=`«${draft.title}»\nВ какой вагончик?`;rows=chunks(plan.categories.map(c=>[c.name,'category',c.id]));rows.push(back);}
+ if(draft.stage==='category'){text=`«${draft.title}»\nВ какой вагончик?`;rows=chunks(plan.categories.map(c=>[c.name,'category',c.id]));rows.push([['↻ Обновить вагончики','refresh']]);rows.push(back);}
  if(draft.stage==='duration'){text='Сколько времени планируем? Выберите длительность или напишите число минут (1–1440).';rows=chunks([15,30,45,60,90,120].map(n=>[`${n} мин`,'duration',String(n)]));rows.push([['Своя длительность','customtime']]);rows.push(back);}
  if(draft.stage==='date'){text='На какой день? Можно выбрать дату или написать её в формате ДД.ММ.ГГГГ.';const today=userToday(plan);rows=[[['Сегодня','date',today],['Завтра','date',addDays(today,1)]],[['В вокзал — без даты','backlog']],...chunks(Array.from({length:7},(_,i)=>{const date=addDays(today,i);return [label(date),'date',date];})),[['📅 Календарь','month',today.slice(0,7)]],back];}
  if(draft.stage==='calendar'){
@@ -57,7 +57,8 @@ async function dispatch(update,bot,plan,draft,db){const message=update.message,c
  if(!plan.categories.length)return {text:'Сначала откройте Паровозики и назовите свой первый вагончик. Затем напишите задачу сюда.',ops};
  if(text==='/cancel'){ops.push(db.prepare('DELETE FROM telegram_drafts WHERE user_id=?').bind(bot.user_id));return {text:'Черновик отменён. Напишите новую задачу.',ops};}
  if(callback){const [nonce,stageCode,actionCode,value]=String(callback.data||'').split('|');const stage=Object.keys(stageCodes).find(k=>stageCodes[k]===stageCode),action=Object.keys(actionCodes).find(k=>actionCodes[k]===actionCode);if(!draft||nonce!==draft.nonce||stage!==draft.stage)return {text:'Эта кнопка устарела. Напишите /new для новой задачи или /cancel для отмены черновика.',ops};if(action==='noop')return {silent:true,ops};if(action==='cancel'){ops.push(db.prepare('DELETE FROM telegram_drafts WHERE user_id=?').bind(bot.user_id));return {text:'Черновик отменён.',ops};}
-  if(action==='back'){draft.stage=draft.stage==='category'?'title':draft.stage==='duration'?'category':draft.stage==='calendar'?'date':'duration';}
+  if(action==='refresh'){draft.stage='category';}
+  else if(action==='back'){draft.stage=draft.stage==='category'?'title':draft.stage==='duration'?'category':draft.stage==='calendar'?'date':'duration';}
   else if(action==='edit')draft.stage='category';
   else if(action==='category'&&plan.categories.some(c=>c.id===value)){draft.category=value;draft.stage='duration';}
   else if(action==='duration'&&Number(value)>0&&Number(value)<=1440){draft.estimate=Number(value);draft.date=null;draft.stage='confirm';}
@@ -77,6 +78,20 @@ async function dispatch(update,bot,plan,draft,db){const message=update.message,c
  }else return {text:'Пока принимаю задачи текстом. Напишите название задачи.',ops};
  if(!draft)return {silent:true,ops};draft.nonce=random(6);ops.push(db.prepare('INSERT INTO telegram_drafts (user_id,state_json,updated_at) VALUES (?,?,?) ON CONFLICT(user_id) DO UPDATE SET state_json=excluded.state_json,updated_at=excluded.updated_at').bind(bot.user_id,JSON.stringify(draft),Date.now()));return {...prompt(plan,draft),ops};
 }
+// Update the active bot prompt after category edits, without sending a new message.
+export async function refreshTelegramCategoryNames(env,userId){
+ const db=env.DB,bot=await db.prepare('SELECT * FROM telegram_bots WHERE user_id=?').bind(userId).first();if(!bot?.chat_id||!bot.telegram_user_id)return false;
+ const row=await db.prepare('SELECT state_json,updated_at FROM telegram_drafts WHERE user_id=?').bind(userId).first();if(!row||Date.now()-Number(row.updated_at)>86400000)return false;
+ const draft=JSON.parse(row.state_json);if(!['category','confirm'].includes(draft.stage)||!Number.isSafeInteger(draft.promptMessageId)||String(draft.promptChatId)!==String(bot.chat_id))return false;
+ const planRow=await db.prepare('SELECT state_json FROM user_plans WHERE user_id=?').bind(userId).first();if(!planRow)return false;const plan=JSON.parse(planRow.state_json);
+ // A removed category returns to selection; the obsolete save callback becomes invalid.
+ if(draft.stage==='confirm'&&!plan.categories.some(c=>c.id===draft.category)){draft.stage='category';draft.nonce=random(6);await db.prepare("UPDATE telegram_drafts SET state_json=? WHERE user_id=? AND json_extract(state_json,'$.nonce')=?").bind(JSON.stringify(draft),userId,JSON.parse(row.state_json).nonce).run();}
+ const content=prompt(plan,draft);await tg(await decryptToken(bot.token_cipher,env),'editMessageText',{chat_id:bot.chat_id,message_id:draft.promptMessageId,...content});return true;
+}
+async function rememberPrompt(db,bot,outbox,message){
+ const nonce=outbox.reply_markup?.inline_keyboard?.flat().find(b=>b.callback_data)?.callback_data.split('|')[0];if(!nonce||!Number.isSafeInteger(message?.message_id))return;
+ await db.prepare("UPDATE telegram_drafts SET state_json=json_set(state_json,'$.promptMessageId',?,'$.promptChatId',?) WHERE user_id=? AND json_extract(state_json,'$.nonce')=?").bind(message.message_id,String(outbox.chat_id),bot.user_id,nonce).run();
+}
 export async function telegramWebhook(request,env){const db=env.DB,botId=new URL(request.url).pathname.split('/').pop();const bot=await db.prepare('SELECT * FROM telegram_bots WHERE bot_id=?').bind(botId).first();const supplied=request.headers.get('X-Telegram-Bot-Api-Secret-Token');if(!bot||!supplied||await hash(supplied)!==bot.webhook_hash)return reply({error:'Forbidden'},403);if(request.method!=='POST')return reply({error:'Method'},405);let update;try{const raw=await request.text();if(raw.length>65536)return reply({error:'Too large'},413);update=JSON.parse(raw);}catch{return reply({error:'Bad update'},400);}if(!Number.isSafeInteger(update.update_id))return reply({error:'Bad id'},400);
  const reserve=await db.prepare('INSERT INTO telegram_updates (bot_id,update_id,status,expires_at) VALUES (?,?,?,?) ON CONFLICT(bot_id,update_id) DO NOTHING RETURNING update_id').bind(botId,update.update_id,'processing',Date.now()+30000).first();let saved;
  if(!reserve){saved=await db.prepare('SELECT * FROM telegram_updates WHERE bot_id=? AND update_id=?').bind(botId,update.update_id).first();if(saved.status==='done')return reply({ok:true});if(saved.status==='processing'){const lease=await db.prepare("UPDATE telegram_updates SET expires_at=? WHERE bot_id=? AND update_id=? AND expires_at<? RETURNING update_id").bind(Date.now()+30000,botId,update.update_id,Date.now()).first();if(!lease)return reply({error:'Retry'},503);}}
@@ -84,6 +99,6 @@ export async function telegramWebhook(request,env){const db=env.DB,botId=new URL
   const token=await decryptToken(bot.token_cipher,env);if(update.callback_query?.id)try{await tg(token,'answerCallbackQuery',{callback_query_id:update.callback_query.id});}catch{}
   let outbox=saved?.response_json?JSON.parse(saved.response_json):null;
   if(!outbox){let row=await db.prepare('SELECT state_json FROM user_plans WHERE user_id=?').bind(bot.user_id).first();const plan=row?JSON.parse(row.state_json):emptyPlan();if(!row)await db.prepare('INSERT INTO user_plans (user_id,state_json,revision,updated_at) VALUES (?,?,1,?) ON CONFLICT(user_id) DO NOTHING').bind(bot.user_id,JSON.stringify(plan),Date.now()).run();const draftRow=await db.prepare('SELECT state_json,updated_at FROM telegram_drafts WHERE user_id=?').bind(bot.user_id).first();let draft=draftRow?JSON.parse(draftRow.state_json):null;if(draftRow&&Date.now()-Number(draftRow.updated_at)>86400000)draft=null;const result=await dispatch(update,bot,plan,draft,db);const chat=update.callback_query?.message?.chat||update.message?.chat;outbox=result.silent||!chat?null:{chat_id:chat.id,text:result.text,reply_markup:result.reply_markup};await db.batch([...result.ops,db.prepare("UPDATE telegram_updates SET status='ready',response_json=? WHERE bot_id=? AND update_id=?").bind(outbox?JSON.stringify(outbox):'null',botId,update.update_id)]);}
-  if(outbox)await tg(token,'sendMessage',outbox);await db.prepare("UPDATE telegram_updates SET status='done',response_json=NULL WHERE bot_id=? AND update_id=?").bind(botId,update.update_id).run();return reply({ok:true});
+  if(outbox){const sent=await tg(token,'sendMessage',outbox);await rememberPrompt(db,bot,outbox,sent);const callback=update.callback_query;if(callback?.message?.message_id&&String(callback.from?.id)===bot.telegram_user_id&&String(callback.message.chat?.id)===bot.chat_id){try{await tg(token,'editMessageReplyMarkup',{chat_id:bot.chat_id,message_id:callback.message.message_id,reply_markup:{inline_keyboard:[]}});}catch{}}}await db.prepare("UPDATE telegram_updates SET status='done',response_json=NULL WHERE bot_id=? AND update_id=?").bind(botId,update.update_id).run();return reply({ok:true});
  }catch{await db.prepare("UPDATE telegram_updates SET expires_at=0 WHERE bot_id=? AND update_id=? AND status='processing'").bind(botId,update.update_id).run();return reply({error:'Retry later'},503);}
 }
