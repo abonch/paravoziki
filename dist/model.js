@@ -129,7 +129,7 @@ export function dayProjection(state,date,now=new Date()){
  return {plan,transfer,arrived};
 }
 export function setTaskDone(state,id,done,now=new Date()){
- const task=findTask(state,id);if(!task)return;task.done=done;if(done){task.completedOn=dateKey(now);task.completedAt=now.getTime();}else{delete task.completedOn;delete task.completedAt;}return task;
+ const task=findTask(state,id);if(!task)return;if(done&&state.blockTimer?.taskId===id&&!state.blockTimer.taskWaiting){checkpointBlockTimer(state,now.getTime());state.blockTimer.taskWaiting=true;}task.done=done;if(done){task.completedOn=dateKey(now);task.completedAt=now.getTime();}else{delete task.completedOn;delete task.completedAt;}return task;
 }
 export function removeWagon(state,id){const slot=state.slots.find(s=>s.id===id);if(!slot)return [];
  const tasks=tasksInSlot(state,slot);for(const t of tasks){if(!t.done)stashTask(state,t.id);else t.unscheduled=true;}
@@ -145,13 +145,21 @@ export function taskWagonProposal(state,id,date,start,category,now=new Date()){
 }
 export function blockTimerSeconds(state,now=Date.now()){const t=state.blockTimer;if(!t)return 0;const slot=state.slots.find(s=>s.id===t.slotId),deadline=slot?new Date(slot.date+'T'+endTime(slot.start,slot.duration)+':00').getTime():now;const elapsed=t.running?Math.max(0,Math.min(now,deadline)-t.checkpoint)/1000:0;return Math.max(0,t.remaining-elapsed);}
 export function focusTimerSnapshot(state,now=Date.now()){
- const timer=state.blockTimer,slot=state.slots.find(s=>s.id===timer?.slotId),tasks=slot?tasksInSlot(state,slot).filter(t=>!t.done):[],task=tasks.find(t=>t.id===timer?.taskId)||tasks[0]||null,seconds=blockTimerSeconds(state,now),elapsed=timer?Math.max(0,timer.remaining-seconds):0;
- return {slot,tasks,task,seconds,taskSeconds:task?task.estimate*60-(task.actual||0)*60-elapsed:0,running:!!timer?.running};
+ const timer=state.blockTimer,slot=state.slots.find(s=>s.id===timer?.slotId),tasks=slot?tasksInSlot(state,slot).filter(t=>!t.done):[],task=timer?.taskWaiting?null:tasks.find(t=>t.id===timer?.taskId)||tasks[0]||null,seconds=blockTimerSeconds(state,now),elapsed=timer?Math.max(0,timer.remaining-seconds):0;
+ return {slot,tasks,task,seconds,taskSeconds:(timer?.taskElapsed||0)+(task?elapsed:0),waiting:!!timer?.taskWaiting,running:!!timer?.running};
 }
 export function checkpointBlockTimer(state,now=Date.now()){
  const timer=state.blockTimer;if(!timer)return;const remaining=blockTimerSeconds(state,now),elapsed=Math.max(0,timer.remaining-remaining),slot=state.slots.find(s=>s.id===timer.slotId),tasks=slot?tasksInSlot(state,slot).filter(t=>!t.done):[];
- if(elapsed>0&&tasks.length){const current=tasks.find(t=>t.id===timer.taskId)||tasks[0],targets=timer.taskId?[current]:tasks,share=elapsed/60/targets.length;for(const t of targets){t.actual+=share;state.sessions.push({id:uid(),task:t.id,category:t.category,date:timer.date,minutes:share,at:now,source:'wagon',slotId:timer.slotId});}}
+ if(!timer.taskWaiting&&elapsed>0&&tasks.length){const current=tasks.find(t=>t.id===timer.taskId)||tasks[0],targets=timer.taskId?[current]:tasks,share=elapsed/60/targets.length;for(const t of targets){t.actual+=share;state.sessions.push({id:uid(),task:t.id,category:t.category,date:timer.date,minutes:share,at:now,source:'wagon',slotId:timer.slotId});}timer.taskElapsed=(timer.taskElapsed||0)+elapsed;}
  timer.remaining=remaining;timer.checkpoint=now;return timer;
+}
+export function completeCurrentFocusTask(state,now=new Date()){
+ const snapshot=focusTimerSnapshot(state,now.getTime());if(!snapshot.task||snapshot.waiting)return false;
+ setTaskDone(state,snapshot.task.id,true,now);return true;
+}
+export function startNextFocusTask(state,now=new Date()){
+ const snapshot=focusTimerSnapshot(state,now.getTime());if(!snapshot.waiting||!snapshot.tasks.length||!snapshot.slot||wagonEnded(snapshot.slot,now)||snapshot.seconds<=0)return false;
+ checkpointBlockTimer(state,now.getTime());state.blockTimer.taskId=snapshot.tasks[0].id;state.blockTimer.taskElapsed=0;state.blockTimer.taskWaiting=false;return true;
 }
 
 export function moveTaskToZone(state,id,zone,now=new Date()){
