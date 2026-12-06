@@ -65,7 +65,7 @@ export function scheduleNewTask(state,task,now=new Date()){if(!task.date)return 
 export function emptyPlan(){return {version:1,categories:['#8b81c9','#cf885f','#7c9a7d'].map((color,i)=>({id:'block-'+(i+1),name:'Вагончик '+(i+1),tag:'вагончик'+(i+1),color})),template:[],slots:[],tasks:[],backlog:[],unavailable:[],moves:[],baselines:{},reviews:{},sessions:[],timer:null,timezone:Intl.DateTimeFormat().resolvedOptions().timeZone};}
 
 // One backlog includes undated ideas and legacy scheduled work that needs a place.
-export function backlogTasks(state){const seen=new Set(),result=[];for(const t of [...(state.backlog||[]),...inboxTasks(state).map(x=>x.task)])if(!t.done&&!seen.has(t.id)){seen.add(t.id);result.push(t);}return result;}
+export function backlogTasks(state){const seen=new Set(),result=[];for(const t of [...(state.backlog||[]),...inboxTasks(state).map(x=>x.task)])if(!t.done&&!t.transferOn&&!seen.has(t.id)){seen.add(t.id);result.push(t);}return result;}
 export function backlogCounts(state){const tasks=backlogTasks(state);return {total:tasks.length,unassigned:tasks.filter(t=>!t.category||!state.categories.some(c=>c.id===t.category)).length,byCategory:Object.fromEntries(state.categories.map(c=>[c.id,tasks.filter(t=>t.category===c.id).length]))};}
 
 export function categorizedMeetings(state,dates,category){return state.unavailable.filter(e=>e.source==='google'&&state.categories.some(c=>c.id===e.category)&&(!category||e.category===category)&&dates.some(d=>unavailableOn(e,d)));}
@@ -175,3 +175,23 @@ export function dayZoomLayout(state,date){
  for(const e of entries){if(minutes(e.start)>=edge)flush();cluster.push(e);edge=Math.max(cluster.length===1?-1:edge,minutes(e.start)+e.duration);}flush();return {begin,end:Math.max(begin+60,end),entries:result};
 }
 export function verticalDropStart(clientY,top,height,begin,end){return endTime('00:00',begin+Math.floor((clientY-top)/height*(end-begin)/15)*15);}
+
+// Queue transitions are persisted, independently of whether a timer was started.
+// A closed application catches up on the next account load.
+export function reconcileTaskQueues(state,now=new Date()){
+ const today=dateKey(now),result={changed:false,transferred:[],returned:[]};
+ const endedSlots=state.slots.filter(s=>s.date===today&&wagonEnded(s,now));
+ if(state.blockTimer&&(state.blockTimer.date<today||endedSlots.some(s=>s.id===state.blockTimer.slotId))){checkpointBlockTimer(state,now.getTime());state.blockTimer=null;result.changed=true;}
+ if(state.timer?.date<today){const timer=state.timer,t=findTask(state,timer.task);if(t){const slot=state.slots.find(s=>s.date===timer.date&&s.category===t.category&&tasksInSlot(state,s).some(x=>x.id===t.id)),deadline=slot?new Date(slot.date+'T'+endTime(slot.start,slot.duration)+':00').getTime():now.getTime(),seconds=Math.min(1500,Math.max(0,(timer.elapsed||0)+(timer.running?Math.max(0,Math.min(now.getTime(),deadline)-(timer.started||now.getTime()))/1000:0)));if(seconds){t.actual+=seconds/60;state.sessions.push({id:uid(),task:t.id,category:t.category,date:timer.date,minutes:seconds/60,at:now.getTime()});}}state.timer=null;result.changed=true;}
+ for(const slot of endedSlots){const unfinished=tasksInSlot(state,slot).filter(t=>!t.done);if(unfinished.length)snapshotDay(state,today);for(const t of unfinished){t.slotId=slot.id;t.unscheduled=true;t.transferOn=today;t.transferredAt=now.getTime();result.transferred.push(t.id);result.changed=true;}}
+ for(const t of [...state.tasks])if(!t.done&&(t.date<today||t.transferOn&&t.transferOn<today)){if(t.date<today)snapshotDay(state,t.date);t.originalDate ||= t.date;stashTask(state,t.id);delete t.transferOn;delete t.transferredAt;delete t.unscheduled;result.returned.push(t.id);result.changed=true;}
+ for(const t of state.backlog||[])if(t.transferOn&&t.transferOn<today){delete t.transferOn;delete t.transferredAt;delete t.unscheduled;if(!result.returned.includes(t.id))result.returned.push(t.id);result.changed=true;}
+ return result;
+}
+
+// The engine and the task list use one stable category order.
+export function stationGroups(state,tasks=backlogTasks(state)){
+ const known=new Map(state.categories.map((c,i)=>[c.id,{...c,order:i,tasks:[]}])),other={id:'unassigned',name:'Без вагончика',color:'#ffffff',order:state.categories.length,tasks:[]};
+ for(const task of tasks)if(!task.done)(known.get(task.category)||other).tasks.push(task);
+ return [...known.values(),other].filter(g=>g.tasks.length).sort((a,b)=>b.tasks.length-a.tasks.length||a.order-b.order).map(g=>({...g,tasks:[...g.tasks].sort((a,b)=>a.estimate-b.estimate||(a.createdAt||0)-(b.createdAt||0)||a.title.localeCompare(b.title,'ru'))}));
+}
