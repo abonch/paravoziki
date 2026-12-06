@@ -1,0 +1,9 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {emptyPlan,fitNewWagon} from '../dist/model.js';
+const date='2026-12-07',now=new Date(2026,11,6,12);
+function fixture(){const s=emptyPlan();s.slots=[{id:'next',category:s.categories[0].id,date,start:'10:00',duration:120}];return s;}
+test('new wagon fills a gap capped at two hours and preserves neighbours',()=>{const s=fixture(),before=JSON.stringify(s);assert.deepEqual(fitNewWagon(s,date,'08:00',120,now),{start:'08:00',duration:120});assert.deepEqual(fitNewWagon(s,date,'09:15',120,now),{start:'09:15',duration:45});assert.deepEqual(fitNewWagon(s,date,'09:43',120,now),{start:'09:43',duration:17});assert.deepEqual(fitNewWagon(s,date,'22:30',120,now),{start:'22:30',duration:30});assert.equal(JSON.stringify(s),before);});
+test('auto start uses first short gap, calendar meetings included',()=>{const s=fixture();s.unavailable=[{id:'call',from:date,repeat:'once',start:'08:00',duration:75}];assert.deepEqual(fitNewWagon(s,date,null,120,now),{start:'09:15',duration:45});assert.equal(fitNewWagon(s,date,'08:30',120,now),null);assert.equal(fitNewWagon(s,date,'10:00',120,now),null);});
+test('recurring meetings and exclusions determine free duration',()=>{const s=emptyPlan();s.unavailable=[{id:'call',from:date,repeat:'weekly',weekday:0,start:'09:00',duration:60}];assert.deepEqual(fitNewWagon(s,date,null,120,now),{start:'08:00',duration:60});s.unavailable[0].excludedDates=[date];assert.deepEqual(fitNewWagon(s,date,null,120,now),{start:'08:00',duration:120});});
+test('past and occupied time rejected; current minute and day end respected',()=>{const s=emptyPlan(),clock=new Date(2026,11,7,22,10,30);assert.equal(fitNewWagon(s,'2026-12-06',null,120,clock),null);assert.equal(fitNewWagon(s,date,'22:10',120,clock),null);assert.equal(fitNewWagon(s,date,'23:00',120,clock),null);assert.deepEqual(fitNewWagon(s,date,null,120,clock),{start:'22:11',duration:49});});

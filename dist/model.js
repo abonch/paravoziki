@@ -158,6 +158,20 @@ export function moveTaskToZone(state,id,zone,now=new Date()){
  throw Error('Неизвестное место для дела.');
 }
 
+// A new wagon fills the first available gap without moving its neighbours.
+export function fitNewWagon(state,date,start=null,limit=120,now=new Date()){
+ if(date<dateKey(now)||!Number.isFinite(limit)||limit<1)return null;
+ const from=Math.max(480,Math.ceil(pastMinutes(date,now))),occupied=[...slotsOn(state,date),...state.unavailable.filter(e=>unavailableOn(e,date))].map(e=>({begin:minutes(e.start),end:minutes(e.start)+e.duration}));
+ if(start!==null&&!/^([01]\d|2[0-3]):[0-5]\d$/.test(start))return null;
+ const candidates=start!==null?[minutes(start)]:[from,...occupied.map(e=>e.end)].sort((a,b)=>a-b);
+ for(const at of candidates){
+  if(at<from||at>=1380||occupied.some(e=>e.begin<=at&&e.end>at))continue;
+  const end=Math.min(1380,...occupied.filter(e=>e.begin>at).map(e=>e.begin)),duration=Math.min(120,Math.floor(limit),end-at);
+  if(duration>=1)return {start:endTime('00:00',at),duration};
+ }
+ return null;
+}
+
 // Creation and dragging share the same bounds, clock and neighbour-push rules.
 export function findBoardStart(state,date,duration,category=state.categories[0]?.id,now=new Date()){
  if(!Number.isInteger(duration)||duration<1||duration>900||date<dateKey(now)||!state.categories.some(c=>c.id===category))return null;
