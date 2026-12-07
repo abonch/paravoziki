@@ -162,7 +162,7 @@ export function taskWagonProposal(state,id,date,start,category,now=new Date()){
  if(!start)throw Error('В этот день нет места для нового вагончика. Выберите другой день.');
  const proposal=planBoardChange(state,{kind:'slot',id:uid(),create:true,category,date,start,duration},now);placeTask(proposal.state,id,proposal.id);return proposal;
 }
-export function blockTimerSeconds(state,now=Date.now()){const t=state.blockTimer;if(!t)return 0;const slot=state.slots.find(s=>s.id===t.slotId),deadline=slot?new Date(slot.date+'T'+endTime(slot.start,slot.duration)+':00').getTime():now;const elapsed=t.running?Math.max(0,Math.min(now,deadline)-t.checkpoint)/1000:0;return Math.max(0,t.remaining-elapsed);}
+export function blockTimerSeconds(state,now=Date.now()){const t=state.blockTimer;if(!t)return 0;const slot=state.slots.find(s=>s.id===t.slotId),deadline=slot?new Date(slot.date+'T'+endTime(slot.start,slot.duration)+':00').getTime():now;const elapsed=t.running?Math.max(0,Math.min(now,deadline)-t.checkpoint)/1000:0;return now>=deadline?0:Math.max(0,t.remaining-elapsed);}
 export function focusTimerSnapshot(state,now=Date.now()){
  const timer=state.blockTimer,slot=state.slots.find(s=>s.id===timer?.slotId),tasks=slot?tasksInSlot(state,slot).filter(t=>!t.done):[],task=timer?.taskWaiting?null:(timer?.taskId?findTask(state,timer.taskId):tasks[0])||null,seconds=blockTimerSeconds(state,now),elapsed=timer?(timer.taskId&&timer.running?Math.max(0,now-timer.checkpoint)/1000:Math.max(0,timer.remaining-seconds)):0;
  return {slot,tasks,task,seconds,taskSeconds:(timer?.taskElapsed||0)+(task?elapsed:0),waiting:!!timer?.taskWaiting,running:!!timer?.running};
