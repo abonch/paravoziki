@@ -164,11 +164,11 @@ export function taskWagonProposal(state,id,date,start,category,now=new Date()){
 }
 export function blockTimerSeconds(state,now=Date.now()){const t=state.blockTimer;if(!t)return 0;const slot=state.slots.find(s=>s.id===t.slotId),deadline=slot?new Date(slot.date+'T'+endTime(slot.start,slot.duration)+':00').getTime():now;const elapsed=t.running?Math.max(0,Math.min(now,deadline)-t.checkpoint)/1000:0;return Math.max(0,t.remaining-elapsed);}
 export function focusTimerSnapshot(state,now=Date.now()){
- const timer=state.blockTimer,slot=state.slots.find(s=>s.id===timer?.slotId),tasks=slot?tasksInSlot(state,slot).filter(t=>!t.done):[],task=timer?.taskWaiting?null:tasks.find(t=>t.id===timer?.taskId)||tasks[0]||null,seconds=blockTimerSeconds(state,now),elapsed=timer?Math.max(0,timer.remaining-seconds):0;
+ const timer=state.blockTimer,slot=state.slots.find(s=>s.id===timer?.slotId),tasks=slot?tasksInSlot(state,slot).filter(t=>!t.done):[],task=timer?.taskWaiting?null:(timer?.taskId?findTask(state,timer.taskId):tasks[0])||null,seconds=blockTimerSeconds(state,now),elapsed=timer?(timer.taskId&&timer.running?Math.max(0,now-timer.checkpoint)/1000:Math.max(0,timer.remaining-seconds)):0;
  return {slot,tasks,task,seconds,taskSeconds:(timer?.taskElapsed||0)+(task?elapsed:0),waiting:!!timer?.taskWaiting,running:!!timer?.running};
 }
 export function checkpointBlockTimer(state,now=Date.now()){
- const timer=state.blockTimer;if(!timer)return;const remaining=blockTimerSeconds(state,now),elapsed=Math.max(0,timer.remaining-remaining),slot=state.slots.find(s=>s.id===timer.slotId),tasks=slot?tasksInSlot(state,slot).filter(t=>!t.done):[];
+ const timer=state.blockTimer;if(!timer)return;const remaining=blockTimerSeconds(state,now),elapsed=timer.taskId&&timer.running?Math.max(0,now-timer.checkpoint)/1000:Math.max(0,timer.remaining-remaining),slot=state.slots.find(s=>s.id===timer.slotId),tasks=timer.taskId?[findTask(state,timer.taskId)].filter(t=>t&&!t.done):slot?tasksInSlot(state,slot).filter(t=>!t.done):[];
  if(!timer.taskWaiting&&elapsed>0&&tasks.length){const current=tasks.find(t=>t.id===timer.taskId)||tasks[0],targets=timer.taskId?[current]:tasks,share=elapsed/60/targets.length;for(const t of targets){t.actual+=share;state.sessions.push({id:uid(),task:t.id,category:t.category,date:timer.date,minutes:share,at:now,source:'wagon',slotId:timer.slotId});}timer.taskElapsed=(timer.taskElapsed||0)+elapsed;}
  timer.remaining=remaining;timer.checkpoint=now;return timer;
 }
@@ -226,7 +226,7 @@ export function verticalDropStart(clientY,top,height,begin,end){return endTime('
 export function reconcileTaskQueues(state,now=new Date()){
  const today=dateKey(now),result={changed:false,transferred:[],returned:[]};
  const endedSlots=state.slots.filter(s=>s.date===today&&wagonEnded(s,now));
- if(state.blockTimer&&(state.blockTimer.date<today||endedSlots.some(s=>s.id===state.blockTimer.slotId))){checkpointBlockTimer(state,now.getTime());state.blockTimer=null;result.changed=true;}
+ if(state.blockTimer&&!(!state.blockTimer.taskWaiting&&findTask(state,state.blockTimer.taskId)&&!findTask(state,state.blockTimer.taskId).done)&&(state.blockTimer.date<today||endedSlots.some(s=>s.id===state.blockTimer.slotId))){checkpointBlockTimer(state,now.getTime());state.blockTimer=null;result.changed=true;}
  if(state.timer?.date<today){const timer=state.timer,t=findTask(state,timer.task);if(t){const slot=state.slots.find(s=>s.date===timer.date&&s.category===t.category&&tasksInSlot(state,s).some(x=>x.id===t.id)),deadline=slot?new Date(slot.date+'T'+endTime(slot.start,slot.duration)+':00').getTime():now.getTime(),seconds=Math.min(1500,Math.max(0,(timer.elapsed||0)+(timer.running?Math.max(0,Math.min(now.getTime(),deadline)-(timer.started||now.getTime()))/1000:0)));if(seconds){t.actual+=seconds/60;state.sessions.push({id:uid(),task:t.id,category:t.category,date:timer.date,minutes:seconds/60,at:now.getTime()});}}state.timer=null;result.changed=true;}
  for(const slot of endedSlots){const unfinished=tasksInSlot(state,slot).filter(t=>!t.done);if(unfinished.length)snapshotDay(state,today);for(const t of unfinished){t.slotId=slot.id;t.unscheduled=true;t.transferOn=today;t.transferredAt=now.getTime();result.transferred.push(t.id);result.changed=true;}}
  for(const t of [...state.tasks])if(!t.done&&(t.date<today||t.transferOn&&t.transferOn<today)){if(t.date<today)snapshotDay(state,t.date);t.originalDate ||= t.date;stashTask(state,t.id);delete t.transferOn;delete t.transferredAt;delete t.unscheduled;result.returned.push(t.id);result.changed=true;}
