@@ -36,7 +36,7 @@ export function inboxTasks(state){
 
 export function findTask(state,id){return state.tasks.find(t=>t.id===id)||(state.backlog||[]).find(t=>t.id===id);}
 export function tasksInSlot(state,slot){const matching=state.slots.filter(s=>s.date===slot.date&&s.category===slot.category).sort((a,b)=>a.start.localeCompare(b.start));return state.tasks.filter(t=>!t.unscheduled&&t.date===slot.date&&t.category===slot.category&&(matching.find(s=>s.id===t.slotId)||matching[0])?.id===slot.id);}
-export function placeTask(state,id,slotId){const slot=state.slots.find(s=>s.id===slotId),task=findTask(state,id);if(!slot||!task)throw Error('Задача или интервал больше не существуют.');if(!state.categories.some(c=>c.id===slot.category))throw Error('Вагончик больше не существует.');const from=task.date,fromCategory=task.category;if((state.backlog||[]).some(t=>t.id===id)){state.backlog=state.backlog.filter(t=>t.id!==id);state.tasks.push(task);}if(from!==slot.date||fromCategory!==slot.category)state.moves.push({id:uid(),task:id,title:task.title,from:from||null,to:slot.date,source:from?'schedule':'backlog',fromCategory,toCategory:slot.category,minutes:Math.max(0,task.estimate-task.actual),at:Date.now()});task.date=slot.date;task.originalDate ||= slot.date;task.category=slot.category;task.slotId=slot.id;delete task.unscheduled;delete task.transferOn;return task;}
+export function placeTask(state,id,slotId){const slot=state.slots.find(s=>s.id===slotId),task=findTask(state,id);if(!slot||!task)throw Error('Задача или интервал больше не существуют.');if(!state.categories.some(c=>c.id===slot.category&&!c.archived))throw Error('Вагончик больше не существует.');const from=task.date,fromCategory=task.category;if((state.backlog||[]).some(t=>t.id===id)){state.backlog=state.backlog.filter(t=>t.id!==id);state.tasks.push(task);}if(from!==slot.date||fromCategory!==slot.category)state.moves.push({id:uid(),task:id,title:task.title,from:from||null,to:slot.date,source:from?'schedule':'backlog',fromCategory,toCategory:slot.category,minutes:Math.max(0,task.estimate-task.actual),at:Date.now()});task.date=slot.date;task.originalDate ||= slot.date;task.category=slot.category;task.slotId=slot.id;delete task.unscheduled;delete task.transferOn;return task;}
 export function stashTask(state,id){const task=state.tasks.find(t=>t.id===id);if(!task)return;state.moves.push({id:uid(),task:id,title:task.title,from:task.date,to:null,target:'backlog',fromCategory:task.category,toCategory:task.category,minutes:Math.max(0,task.estimate-task.actual),at:Date.now()});state.tasks=state.tasks.filter(t=>t.id!==id);task.date=null;delete task.slotId;(state.backlog ||= []).push(task);return task;}
 export function deleteTask(state,id){for(const source of ['tasks','backlog']){const list=state[source]||[],index=list.findIndex(t=>t.id===id);if(index>=0)return {source,index,task:list.splice(index,1)[0]};}return null;}
 export function restoreTask(state,record){if(!record||findTask(state,record.task.id))return false;const list=state[record.source] ||= [];list.splice(Math.min(record.index,list.length),0,record.task);return true;}
@@ -99,7 +99,7 @@ export function planBoardChange(state,change,now=new Date()){
  }else{
   let slot=next.slots.find(s=>s.id===change.id),old=state.slots.find(s=>s.id===change.id);
   if(!slot&&!change.create)throw boardError('missing','Вагончик больше не существует.');
-  const category=change.category||slot?.category;if(!next.categories.some(c=>c.id===category))throw boardError('category','Выберите вагончик.');
+  const category=change.category||slot?.category;if(!next.categories.some(c=>c.id===category&&!c.archived))throw boardError('category','Выберите вагончик.');
   if(next.blockTimer?.running&&next.blockTimer.slotId===change.id||next.timer&&(assignments.get(change.id)||[]).includes(next.timer.task))throw boardError('timer','Сначала завершите фокус-сессию в этом вагончике.');
   const unchanged=old&&old.date===date&&old.start===start&&old.duration===duration&&old.category===category;
   const ongoing=old&&old.date===date&&old.start===start&&old.category===category&&canPlaceInSlot(old,now)&&minutes(start)+duration>pastMinutes(date,now);
@@ -135,9 +135,28 @@ export function removeWagon(state,id){const slot=state.slots.find(s=>s.id===id);
  const tasks=tasksInSlot(state,slot);for(const t of tasks){if(!t.done)stashTask(state,t.id);else t.unscheduled=true;}
  state.slots=state.slots.filter(s=>s.id!==id);return tasks.filter(t=>!t.done);
 }
+// Keep category identity for completed work and reports, while removing it from planning.
+export function validDayPriorities(state){
+ const value=state?.dayPriorities;if(value===undefined)return true;if(!value||typeof value!=='object'||Array.isArray(value))return false;
+ return Object.entries(value).every(([date,ids])=>/^\d{4}-\d{2}-\d{2}$/.test(date)&&Array.isArray(ids)&&ids.length<=3&&new Set(ids).size===ids.length&&ids.every(id=>typeof id==='string'&&/^[a-z0-9_-]+$/i.test(id)));
+}
+export function setDayPriorities(state,date,ids){
+ if(!Array.isArray(ids)||ids.length>3||new Set(ids).size!==ids.length||ids.some(id=>!findTask(state,id))||!validDayPriorities({dayPriorities:{[date]:ids}}))throw Error('Можно выбрать не больше трёх существующих дел.');
+ state.dayPriorities ||= {};state.dayPriorities[date]=[...ids];return state.dayPriorities[date];
+}
+export function removeCategory(state,id,now=new Date()){
+ const category=state.categories.find(c=>c.id===id&&!c.archived);if(!category)return [];
+ if(state.blockTimer&&state.slots.some(s=>s.id===state.blockTimer.slotId&&s.category===id)){checkpointBlockTimer(state,now.getTime());state.blockTimer=null;}
+ const returned=[];for(const t of [...state.tasks])if(t.category===id&&!t.done){snapshotDay(state,t.date);stashTask(state,t.id);returned.push(t.id);}
+ for(const t of state.backlog||[])if(t.category===id&&!t.done){t.previousCategory=id;t.category=null;delete t.slotId;delete t.unscheduled;delete t.transferOn;delete t.transferredAt;}
+ state.slots=state.slots.filter(s=>s.category!==id);state.template=state.template.filter(s=>s.category!==id);
+ for(const e of state.unavailable)if(e.category===id){e.category=null;if(e.source==='google'){state.calendarOverrides ||= {};state.calendarOverrides[e.id]={...state.calendarOverrides[e.id],category:null};}}
+ for(const o of Object.values(state.calendarOverrides||{}))if(o.category===id)o.category=null;
+ category.archived=true;return returned;
+}
 export function taskWagonProposal(state,id,date,start,category,now=new Date()){
  const task=findTask(state,id);if(!task||task.done)throw Error('Выберите незавершённое дело.');category ||= task.category;
- if(!state.categories.some(c=>c.id===category))throw Error('Выберите категорию вагончика для дела.');
+ if(!state.categories.some(c=>c.id===category&&!c.archived))throw Error('Выберите категорию вагончика для дела.');
  const duration=Math.max(120,Math.ceil(task.estimate/15)*15);if(duration>900)throw Error('Дело не помещается между 08:00 и 23:00. Сократите оценку или разделите дело.');
  if(!start)start=findBoardStart(state,date,duration,category,now);
  if(!start)throw Error('В этот день нет места для нового вагончика. Выберите другой день.');
@@ -185,8 +204,8 @@ export function fitNewWagon(state,date,start=null,limit=120,now=new Date()){
 }
 
 // Creation and dragging share the same bounds, clock and neighbour-push rules.
-export function findBoardStart(state,date,duration,category=state.categories[0]?.id,now=new Date()){
- if(!Number.isInteger(duration)||duration<1||duration>900||date<dateKey(now)||!state.categories.some(c=>c.id===category))return null;
+export function findBoardStart(state,date,duration,category=state.categories.find(c=>!c.archived)?.id,now=new Date()){
+ if(!Number.isInteger(duration)||duration<1||duration>900||date<dateKey(now)||!state.categories.some(c=>c.id===category&&!c.archived))return null;
  const from=Math.max(480,Math.ceil(pastMinutes(date,now))),occupied=[...slotsOn(state,date),...state.unavailable.filter(e=>unavailableOn(e,date))];
  const candidates=new Set([from,...occupied.map(e=>minutes(e.start)+e.duration)]);for(let at=Math.ceil(from/15)*15;at+duration<=1380;at+=15)candidates.add(at);const starts=[...candidates].filter(at=>at>=from&&at+duration<=1380).sort((a,b)=>a-b).map(at=>endTime('00:00',at));for(const start of starts)if(!occupied.some(e=>overlap(e,{start,duration})))return start;
  const id=uid();for(const start of starts){try{planBoardChange(state,{kind:'slot',id,create:true,date,start,duration,category},now);return start;}catch{}}
@@ -217,7 +236,7 @@ export function reconcileTaskQueues(state,now=new Date()){
 
 // The engine and the task list use one stable category order.
 export function stationGroups(state,tasks=backlogTasks(state)){
- const known=new Map(state.categories.map((c,i)=>[c.id,{...c,order:i,tasks:[]}])),other={id:'unassigned',name:'Без вагончика',color:'#ffffff',order:state.categories.length,tasks:[]};
+ const known=new Map(state.categories.filter(c=>!c.archived).map((c,i)=>[c.id,{...c,order:i,tasks:[]}])),other={id:'unassigned',name:'Без вагончика',color:'#ffffff',order:state.categories.length,tasks:[]};
  for(const task of tasks)if(!task.done)(known.get(task.category)||other).tasks.push(task);
  return [...known.values(),other].filter(g=>g.tasks.length).sort((a,b)=>b.tasks.length-a.tasks.length||a.order-b.order).map(g=>({...g,tasks:[...g.tasks].sort((a,b)=>a.estimate-b.estimate||(a.createdAt||0)-(b.createdAt||0)||a.title.localeCompare(b.title,'ru'))}));
 }

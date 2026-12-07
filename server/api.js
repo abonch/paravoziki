@@ -1,3 +1,4 @@
+import {validDayPriorities} from '../dist/model.js';
 import {sanitizeCalendarOverrides,applyCalendarOverrides} from './calendar-overrides.js';
 import {telegramAccount,telegramWebhook,refreshTelegramCategoryNames} from './telegram.js';
 import {calendarAccount} from './calendar.js';
@@ -39,7 +40,7 @@ async function coreAPI(request,env){const db=env.DB,path=new URL(request.url).pa
  if(path==='/api/plan/version'&&method==='GET'){const row=await db.prepare('SELECT revision FROM user_plans WHERE user_id = ?').bind(user.id).first();return json({revision:row?.revision||0});}
  if(path==='/api/plan'&&method==='GET'){const row=await db.prepare('SELECT state_json,revision FROM user_plans WHERE user_id = ?').bind(user.id).first();return json(row?{state:JSON.parse(row.state_json),revision:row.revision}:{state:null,revision:0});}
  if(path==='/api/plan'&&method==='PUT'){
-  if(!validPlan(data.state)||!Number.isInteger(data.revision)||data.revision<0)return json({error:'Некорректный формат плана.'},400);
+  if(!validPlan(data.state)||!validDayPriorities(data.state)||!Number.isInteger(data.revision)||data.revision<0)return json({error:'Некорректный формат плана.'},400);
   // Running focus sessions are synced as timestamps, never as active intervals on the server.
   const existing=await db.prepare('SELECT state_json FROM user_plans WHERE user_id=?').bind(user.id).first();const hidden=Array.isArray(data.state.calendarHiddenIds)?data.state.calendarHiddenIds.filter(id=>typeof id==='string'&&/^gcal-[a-z0-9-]+$/.test(id)).slice(0,2000):(existing?JSON.parse(existing.state_json).calendarHiddenIds||[]:[]);data.state.calendarHiddenIds=hidden;data.state.calendarOverrides=sanitizeCalendarOverrides(data.state.calendarOverrides===undefined&&existing?JSON.parse(existing.state_json).calendarOverrides:data.state.calendarOverrides,data.state.categories);const imported=existing?JSON.parse(existing.state_json).unavailable.filter(e=>e.source==='google'&&!hidden.includes(e.id)):[];data.state.unavailable=[...data.state.unavailable.filter(e=>e.source!=='google'),...applyCalendarOverrides(imported,data.state.calendarOverrides)];
   const args=[JSON.stringify(data.state),Date.now(),user.id,data.revision];let row;
