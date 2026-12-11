@@ -126,3 +126,5 @@ button.busy-coach-label{width:100%;text-align:left;border:0;border-radius:6px;ba
  .day-station-tasks{max-height:none;overflow:visible}
  .day-station{scroll-padding-top:12px}
 }
+
+.day-block-timer>.block-overrun-note{grid-column:1/-1;color:#b3342f;font-size:13px;font-weight:600;line-height:1.4}.day-block-timer>.block-overrun-note[hidden]{display:none}

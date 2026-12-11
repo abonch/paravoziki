@@ -163,14 +163,29 @@ export function taskWagonProposal(state,id,date,start,category,now=new Date()){
  const proposal=planBoardChange(state,{kind:'slot',id:uid(),create:true,category,date,start,duration},now);placeTask(proposal.state,id,proposal.id);return proposal;
 }
 export function blockTimerSeconds(state,now=Date.now()){const t=state.blockTimer;if(!t)return 0;const slot=state.slots.find(s=>s.id===t.slotId),deadline=slot?new Date(slot.date+'T'+endTime(slot.start,slot.duration)+':00').getTime():now;const elapsed=t.running?Math.max(0,Math.min(now,deadline)-t.checkpoint)/1000:0;return t.taskId&&now>=deadline?0:Math.max(0,t.remaining-elapsed);}
+export function wagonOverrun(state,now=Date.now()){
+ const t=state.blockTimer,slot=state.slots.find(s=>s.id===t?.slotId),borrowed={...(t?.borrowedSeconds||{})};let seconds=t?.overrunSeconds||0;
+ const task=t?.taskId?findTask(state,t.taskId):null;
+ if(t?.running&&!t.taskWaiting&&task&&!task.done&&slot){
+  const deadline=new Date(slot.date+'T'+endTime(slot.start,slot.duration)+':00').getTime();
+  const begin=Math.max(t.checkpoint,Math.min(deadline,t.checkpoint+Math.max(0,t.remaining)*1000));
+  seconds+=Math.max(0,now-begin)/1000;
+  for(const other of state.slots){if(other.id===slot.id)continue;
+   const start=new Date(other.date+'T'+other.start+':00').getTime(),end=start+other.duration*60000;
+   const overlap=Math.max(0,Math.min(now,end)-Math.max(begin,start))/1000;
+   if(overlap)borrowed[other.category]=(borrowed[other.category]||0)+overlap;
+  }
+ }
+ return {seconds,borrowed};
+}
 export function focusTimerSnapshot(state,now=Date.now()){
  const timer=state.blockTimer,slot=state.slots.find(s=>s.id===timer?.slotId),tasks=slot?tasksInSlot(state,slot).filter(t=>!t.done):[],task=timer?.taskWaiting?null:(timer?.taskId?findTask(state,timer.taskId):tasks[0])||null,seconds=blockTimerSeconds(state,now),elapsed=timer?(timer.taskId&&timer.running?Math.max(0,now-timer.checkpoint)/1000:Math.max(0,timer.remaining-seconds)):0;
- return {slot,tasks,task,seconds,taskSeconds:(timer?.taskElapsed||0)+(task?elapsed:0),waiting:!!timer?.taskWaiting,running:!!timer?.running};
+ if(task&&!task.done&&!tasks.some(t=>t.id===task.id))tasks.push(task);const overrun=wagonOverrun(state,now);return {slot,tasks,task,seconds,countdown:overrun.seconds>0?-overrun.seconds:seconds,overrun,taskSeconds:(timer?.taskElapsed||0)+(task?elapsed:0),waiting:!!timer?.taskWaiting,running:!!timer?.running};
 }
 export function checkpointBlockTimer(state,now=Date.now()){
  const timer=state.blockTimer;if(!timer)return;const remaining=blockTimerSeconds(state,now),elapsed=timer.taskId&&timer.running?Math.max(0,now-timer.checkpoint)/1000:Math.max(0,timer.remaining-remaining),slot=state.slots.find(s=>s.id===timer.slotId),tasks=timer.taskId?[findTask(state,timer.taskId)].filter(t=>t&&!t.done):slot?tasksInSlot(state,slot).filter(t=>!t.done):[];
  if(!timer.taskWaiting&&elapsed>0&&tasks.length){const current=tasks.find(t=>t.id===timer.taskId)||tasks[0],targets=timer.taskId?[current]:tasks,share=elapsed/60/targets.length;for(const t of targets){t.actual+=share;state.sessions.push({id:uid(),task:t.id,category:t.category,date:timer.date,minutes:share,at:now,source:'wagon',slotId:timer.slotId});}timer.taskElapsed=(timer.taskElapsed||0)+elapsed;}
- timer.remaining=remaining;timer.checkpoint=now;return timer;
+ const overrun=wagonOverrun(state,now);timer.overrunSeconds=overrun.seconds;timer.borrowedSeconds=overrun.borrowed;timer.remaining=remaining;timer.checkpoint=now;return timer;
 }
 export function completeCurrentFocusTask(state,now=new Date()){
  const snapshot=focusTimerSnapshot(state,now.getTime());if(!snapshot.task||snapshot.waiting)return false;
