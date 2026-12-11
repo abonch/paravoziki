@@ -114,3 +114,15 @@ button.busy-coach-label{width:100%;text-align:left;border:0;border-radius:6px;ba
 .day-upcoming .wagon-yard{position:relative;top:auto;z-index:auto;margin:0 0 10px}
 
 .day-station .wagon-yard{position:static;display:block;margin:16px 0 0;padding:10px}.day-station .yard-caption{margin-bottom:10px}.day-station .yard-caption p{display:none}.day-station .yard-track{display:block}.day-station .yard-engine{display:none}.day-station .yard-wagons{display:flex;flex-direction:column;align-items:stretch;overflow:visible;gap:14px;padding:0 0 8px}.day-station .wagon{width:100%;max-width:none;min-width:0}
+
+/* Keep station and day independently reachable while planning across days. */
+@media(min-width:761px){
+ .layout.day-view{height:100dvh;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+ .day-view>.app-header{flex:none}
+ .day-view>.main{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;padding-bottom:12px}
+ .day-view .day-layout{flex:1;min-height:0;align-items:stretch;overflow:hidden}
+ .day-horizontal-layout>.day-station,.day-horizontal-layout>.day-workspace{height:100%;min-height:0;overflow-y:auto;overscroll-behavior-y:contain;scrollbar-gutter:stable;align-self:stretch;align-content:start}
+ .day-horizontal-layout>.day-workspace{padding-right:8px;scroll-padding-top:12px}
+ .day-station-tasks{max-height:none;overflow:visible}
+ .day-station{scroll-padding-top:12px}
+}
